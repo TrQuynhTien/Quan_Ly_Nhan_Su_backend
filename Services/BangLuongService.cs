@@ -1,10 +1,11 @@
 using Microsoft.EntityFrameworkCore;
 using QuanLyNhanSu.API.Data;
 using QuanLyNhanSu.API.Models;
+using QuanLyNhanSu.API.Services.Interfaces;
 
 namespace QuanLyNhanSu.API.Services
 {
-    public class BangLuongService
+    public class BangLuongService : IBangLuongService
     {
         private readonly QuanLyNhanSuDbContext _context;
 
@@ -129,6 +130,21 @@ namespace QuanLyNhanSu.API.Services
             await _context.SaveChangesAsync();
 
             return ("SUCCESS", bangLuong);
+        }
+        public async Task<List<BangLuong>> GetPayrollByEmployeeAsync (int maNV, int? thang, int? nam)
+        {
+            var query = _context.BangLuongs
+                .Where(x => x.MaNV == maNV)
+                .AsQueryable();
+            if(thang.HasValue)
+            {
+                query = query.Where(x => x.Thang == thang.Value);
+            }
+            if(nam.HasValue)
+            {
+                query = query.Where(x => x.Nam == nam.Value);
+            }
+            return await query.ToListAsync();
         }
     }
 }

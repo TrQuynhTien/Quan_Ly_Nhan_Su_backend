@@ -20,7 +20,7 @@ namespace QuanLyNhanSu.API.Controllers
         [Authorize(Roles = "Quản trị viên,Nhân viên nhân sự,Kế toán,Trưởng phòng,Ban giám đốc")]
         public async Task<IActionResult> Ask(AiQuestionRequest request)
         {
-            var result = await _aiService.AskAsync(request.Question);
+            var result = await _aiService.AskAsync(request.ConversationId, request.Question);
 
             return Ok(new
             {

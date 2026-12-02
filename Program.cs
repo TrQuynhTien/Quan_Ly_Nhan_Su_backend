@@ -4,6 +4,8 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.OpenApi;
 using QuanLyNhanSu.API.Data;
 using QuanLyNhanSu.API.Services;
+using QuanLyNhanSu.API.Services.Interfaces;
+
 var builder = WebApplication.CreateBuilder(args);
 
 builder.Services.AddControllers();
@@ -32,6 +34,15 @@ builder.Services.AddScoped<NghiPhepService>();
 builder.Services.AddScoped<BangLuongService>();
 builder.Services.AddScoped<ThongKeService>();
 builder.Services.AddHttpClient<AiService>();
+builder.Services.AddScoped<INhanVienService, NhanVienService>();
+builder.Services.AddScoped<IHopDongService, HopDongService>();
+builder.Services.AddSingleton<IChatHistoryService, ChatHistoryService>();
+builder.Services.AddScoped<IChamCongService, ChamCongService>();
+builder.Services.AddScoped<INghiPhepService, NghiPhepService>();
+builder.Services.AddScoped<IBangLuongService, BangLuongService>();
+builder.Services.AddScoped<IPhuCapService, PhuCapService>();
+builder.Services.AddScoped<IKhenThuongKyLuatService, KhenThuongKyLuatService>();
+builder.Services.AddScoped<IPhongBanService, PhongBanService>();
 builder.Services.AddAuthorization();
 builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
     .AddJwtBearer(options =>
