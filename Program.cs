@@ -33,6 +33,7 @@ builder.Services.AddScoped<AuthService>();
 builder.Services.AddScoped<NghiPhepService>();
 builder.Services.AddScoped<BangLuongService>();
 builder.Services.AddScoped<ThongKeService>();
+builder.Services.AddScoped<HrmAnalyticsService>();
 builder.Services.AddHttpClient<AiService>();
 builder.Services.AddScoped<INhanVienService, NhanVienService>();
 builder.Services.AddScoped<IHopDongService, HopDongService>();
