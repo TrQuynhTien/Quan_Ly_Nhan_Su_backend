@@ -72,11 +72,17 @@ namespace QuanLyNhanSu.API.Services
                 .Where(x => x.TrangThai.Contains(trangThai))
                 .ToListAsync();
         }
-        public async Task<List<NhanVien>> SearchEmployeesAsync (int? maNV, string? hoTen, int? maPB, string? tenCV, string? trangThai)
+        public async Task<List<NhanVien>> SearchEmployeesAsync(
+            int? maNV, string? hoTen, int? maPB, string? tenCV, 
+            string? trangThai, List<int> danhSachMaNVDuocPhepXem)
         {
             var query = _context.NhanViens
                 .AsNoTracking()
                 .AsQueryable();
+            
+            if(danhSachMaNVDuocPhepXem.Count == 0)
+                return new List<NhanVien>();
+            query = query.Where(x => danhSachMaNVDuocPhepXem.Contains(x.MaNV));
             if(maNV.HasValue)
                 query = query.Where(x => x.MaNV == maNV.Value);
             if(!string.IsNullOrWhiteSpace(hoTen))

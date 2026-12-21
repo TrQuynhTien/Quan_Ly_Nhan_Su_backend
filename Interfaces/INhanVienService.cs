@@ -9,7 +9,8 @@ namespace QuanLyNhanSu.API.Services.Interfaces
         Task<List<NhanVien>> GetEmployeesByDepartmentAsync (int maPB);
         Task<List<NhanVien>> GetEmployeesByPositionAsync (string tenCV);
         Task<List<NhanVien>> GetEmployeesByStatusAsync (string trangThai);
-        Task<List<NhanVien>> SearchEmployeesAsync (int? maNV, string? hoTen, int? tenPB, string? tenCV, string? trangThai);
+        Task<List<NhanVien>> SearchEmployeesAsync (int? maNV, string? hoTen, int? tenPB, 
+            string? tenCV, string? trangThai, List<int> danhSachMaNVDuocPhepXem);
         Task<List<NhanVien>> GetEmployeesByNameAndDepartmentAsync (string hoTen, string tenPB);
         Task<List<NhanVien>> GetAllEmployeesAsync();
     }

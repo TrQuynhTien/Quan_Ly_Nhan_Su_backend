@@ -5,6 +5,7 @@ using QuanLyNhanSu.API.DTOs;
 using QuanLyNhanSu.API.Models;
 using QuanLyNhanSu.API.Services.Interfaces;
 using QuanLyNhanSu.API.Helpers;
+using System.Diagnostics;
 
 namespace QuanLyNhanSu.API.Services
 {
@@ -21,6 +22,8 @@ namespace QuanLyNhanSu.API.Services
         private readonly IPhuCapService _phuCapService;
         private readonly IKhenThuongKyLuatService _khenThuongKyLuatService;
         private readonly IPhongBanService _phongBanService;
+        private readonly PhanQuyenService _phanQuyenService;
+        private readonly IChucVuService _chucVuService;
 
         public AiService(
             ThongKeService thongKeService,
@@ -33,7 +36,10 @@ namespace QuanLyNhanSu.API.Services
             IBangLuongService bangLuongService,
             IPhuCapService phuCapService,
             IKhenThuongKyLuatService khenThuongKyLuatService,
-            IPhongBanService phongBanService)
+            IPhongBanService phongBanService,
+            PhanQuyenService phanQuyenService,
+            IChucVuService chucVuService
+            )
         {
             _thongKeService = thongKeService;
             _httpClient = httpClient;
@@ -46,6 +52,66 @@ namespace QuanLyNhanSu.API.Services
             _phuCapService = phuCapService;
             _khenThuongKyLuatService = khenThuongKyLuatService;
             _phongBanService = phongBanService;
+            _phanQuyenService = phanQuyenService;
+            _chucVuService = chucVuService;
+        }
+        private string? GetRequiredPermission(string tool)
+        {
+            return tool switch
+            {
+                "get_employee_by_name" or 
+                "get_employees_by_department" or
+                "get_employees_by_position" or
+                "get_employees_by_status" or 
+                "search_employees" => "NHAN_VIEN",
+
+                "get_contracts_by_employee" or 
+                "get_expiring_contracts" => "HOP_DONG",
+
+                "get_attendance" or 
+                "get_attendance_by_employee" => "CHAM_CONG",
+
+                "get_leave" or
+                "get_leaves_by_employee" => "NGHI_PHEP",
+
+                "get_payroll" or
+                "get_payroll_by_employee" => "BANG_LUONG",
+
+                "get_allowances_by_employee" => "PHU_CAP",
+
+                "get_rewards_discipline_by_employee" => "KHEN_THUONG_KY_LUAT",
+
+                "get_overview" or
+                "get_employees_by_department_summary" or
+                "get_employees_by_position_summary" or
+                "get_employees_by_status_summary" => "BAO_CAO",
+
+                _ => null
+            };
+        }
+        private static object BuildEmployeeData(NhanVien nhanVien)
+        {
+            return new
+            {
+                MaNV = nhanVien.MaNV,
+                HoTen = nhanVien.HoTen,
+                NgayVaoLam = nhanVien.NgayVaoLam,
+                MaPB = nhanVien.MaPB,
+                MaCV = nhanVien.MaCV,
+                TrangThai = nhanVien.TrangThai
+            };
+        }
+        private static bool IsCompanyWideTool(string tool)
+        {
+            return tool is
+                "get_overview" or
+                "get_attendance" or
+                "get_leave" or
+                "get_payroll" or
+                "get_expiring_contracts" or
+                "get_employees_by_department_summary" or
+                "get_employees_by_position_summary" or
+                "get_employees_by_status_summary";
         }
         private static int? GetIntArgument( Dictionary<string, JsonElement> arguments, string key)
         {
@@ -80,15 +146,45 @@ namespace QuanLyNhanSu.API.Services
             }
             return value.Trim();
         }
-        private async Task<(int? MaNV, string? Error)> ResolveEmployeeAsync(Dictionary<string, JsonElement> arguments)
+        private static object BuildAttendanceSummary(List<ChamCong> danhSach)
+        {
+            var nhomTheoNgay = danhSach
+                .GroupBy(x => x.NgayChamCong.Date)
+                .ToList();
+
+            int soNgayDiTre = nhomTheoNgay.Count(g =>
+                g.Any(x => string.Equals(
+                    x.TrangThai?.Trim(),
+                    "Đi trễ",
+                    StringComparison.OrdinalIgnoreCase)));
+
+            int soNgayDuCong = nhomTheoNgay.Count(g =>
+                g.All(x => string.Equals(
+                    x.TrangThai?.Trim(),
+                    "Đủ công",
+                    StringComparison.OrdinalIgnoreCase)));
+
+            return new
+            {
+                TongSoBanGhi = danhSach.Count,
+                SoNgayChamCong = nhomTheoNgay.Count,
+                SoNgayDuCong = soNgayDuCong,
+                SoNgayDiTre = soNgayDiTre
+            };
+        }
+        private (int? MaNV, string? Error) ResolveEmployee(
+            Dictionary<string, JsonElement> arguments,
+            List<NhanVien> danhSachNhanVienDuocPhepXem,
+            List<PhongBan> danhSachPhongBanDuocPhepXem)
         {
             int? maNV = GetIntArgument(arguments, "maNV");
             if(arguments.ContainsKey("maNV"))
             {
                 if(maNV == null || maNV <= 0)
                     return (null, "Mã nhân viên không hợp lệ");
-                NhanVien? nhanVienTheoMa = await _nhanVienService.GetEmployeeByIdAsync(maNV.Value);
-                if (nhanVienTheoMa == null)
+                NhanVien? nhanVienTheoMa = danhSachNhanVienDuocPhepXem
+                    .FirstOrDefault ( x => x.MaNV == maNV);
+                if(nhanVienTheoMa == null)
                     return (null, "Không tìm thấy nhân viên");
                 string? hoTenArg = GetStringArgument(arguments, "hoTen");
                 if(hoTenArg != null)
@@ -100,7 +196,7 @@ namespace QuanLyNhanSu.API.Services
                 }
                 if(arguments.ContainsKey("maPB") || arguments.ContainsKey("tenPB"))
                 {
-                    var phongBan = await ResolveDepartmentAsync(arguments);
+                    var phongBan = ResolveDepartment(arguments, danhSachPhongBanDuocPhepXem);
                     if(phongBan.MaPB == null || phongBan.Error !=null)
                         return (null, "Không xác định được phòng ban");
                     if(nhanVienTheoMa.MaPB != phongBan.MaPB)
@@ -114,7 +210,18 @@ namespace QuanLyNhanSu.API.Services
             bool coPhongBan = arguments.ContainsKey("maPB") || arguments.ContainsKey("tenPB");
             if(hoTen == null)
                 return (null, "Thiếu tên nhân viên");
-            List<NhanVien> nhanViens = await _nhanVienService.GetEmployeeByNameAsync(hoTen);
+            string tuKhoa = TextNormalizer.NormalizeText(hoTen);
+            if(string.IsNullOrWhiteSpace(tuKhoa))
+                return (null, "Tên nhân viên không hợp lệ");
+            List<NhanVien> nhanViens = danhSachNhanVienDuocPhepXem
+                .Where(x => TextNormalizer.NormalizeText(x.HoTen) == tuKhoa)
+                .ToList();
+            if(nhanViens.Count == 0)
+            {
+                nhanViens = danhSachNhanVienDuocPhepXem
+                    .Where(x => TextNormalizer.NormalizeText(x.HoTen).Contains(tuKhoa))
+                    .ToList();
+            }
             if(nhanViens.Count == 0)
                 return (null, $"Không tìm thấy nhân viên tên {hoTen}");
             if(!coPhongBan)
@@ -123,7 +230,7 @@ namespace QuanLyNhanSu.API.Services
                     return (nhanViens[0].MaNV, null);
                 return (null, $"Có nhiều nhân viên tên {hoTen}, hãy cung cấp thêm mã nhân viên hoặc phòng ban");
             }
-            var result = await ResolveDepartmentAsync(arguments);
+            var result = ResolveDepartment(arguments, danhSachPhongBanDuocPhepXem);
             if(result.MaPB == null)
             {
                 return (null, result.Error ?? "Không xác định được phòng ban");
@@ -138,59 +245,133 @@ namespace QuanLyNhanSu.API.Services
                 return (null, $"Có nhiều nhân viên tên {hoTen} cùng thuộc phòng ban này");
             return (nhanVienPhongBan[0].MaNV, null);
         }
-        private async Task<(int? MaPB, string? Error)> ResolveDepartmentAsync(Dictionary<string, JsonElement> arguments)
+        private static void SetBehavior(
+            AiEvaluationTraceDto? trace,
+            string behavior)
+        {
+            if(trace == null)
+                return;
+            trace.Behavior = behavior;
+        }
+        private (int? MaPB, string? Error) ResolveDepartment(
+            Dictionary<string, JsonElement> arguments,
+            List<PhongBan> danhSachPhongBanDuocPhepXem)
         {
             int? maPB = GetIntArgument(arguments, "maPB");
+
             if(arguments.ContainsKey("maPB"))
             {
-                if(maPB == null || maPB <=0)
+                if(maPB == null || maPB <= 0)
                     return (null, "Mã phòng ban không hợp lệ");
-                var phongBan = await _phongBanService.GetDepartmentByIdAsync(maPB.Value);
-                if(phongBan==null)
+
+                var phongBan = danhSachPhongBanDuocPhepXem
+                    .FirstOrDefault(x => x.MaPB == maPB);
+
+                if(phongBan == null)
                     return (null, "Không tìm thấy phòng ban");
+
                 return (phongBan.MaPB, null);
             }
+
             string? tenPB = GetStringArgument(arguments, "tenPB");
+
             if(arguments.ContainsKey("tenPB"))
             {
                 if(tenPB == null)
-                    return(null, "Tên Phòng ban không hợp lệ");
+                    return (null, "Tên phòng ban không hợp lệ");
+
                 string keyword = TextNormalizer.NormalizeDepartmentName(tenPB);
+
                 if(string.IsNullOrWhiteSpace(keyword))
                     return (null, "Tên phòng ban không hợp lệ");
-                var phongBans = await _phongBanService.GetAllDepartmentsAsync();
-                var exactMatches = phongBans
-                    .Where(x=> TextNormalizer.NormalizeDepartmentName(x.TenPB)== keyword)
+
+                var exactMatches = danhSachPhongBanDuocPhepXem
+                    .Where(x => TextNormalizer.NormalizeDepartmentName(x.TenPB) == keyword)
                     .ToList();
+
                 if(exactMatches.Count == 1)
-                    return(exactMatches[0].MaPB, null);
+                    return (exactMatches[0].MaPB, null);
+
                 if(exactMatches.Count > 1)
                     return (null, "Có nhiều phòng ban trùng tên");
-                var partialMatches = phongBans
+
+                var partialMatches = danhSachPhongBanDuocPhepXem
                     .Where(x => TextNormalizer.NormalizeDepartmentName(x.TenPB).Contains(keyword))
                     .ToList();
+
                 if(partialMatches.Count == 1)
                     return (partialMatches[0].MaPB, null);
+
                 if(partialMatches.Count > 1)
                     return (null, "Có nhiều phòng ban phù hợp, vui lòng nhập rõ hơn");
+
                 return (null, "Không tìm thấy phòng ban phù hợp");
             }
-            return(null, "Thiếu thông tin phòng ban");
+
+            return (null, "Thiếu thông tin phòng ban");
         }
-        public async Task<string> AskAsync(string conversationId, string question)
+        /*
+        Khởi tạo đối tượng trace và bắt đầu đo thời gian.
+        Gọi AskAsync để xử lý câu hỏi, đồng thời truyền trace
+        để ghi nhận thông tin trong quá trình xử lý AI.
+        Kiểm tra lỗi AI và xử lý ngoại lệ nếu có.
+        Dừng đồng hồ, lưu thời gian phản hồi dù thành công hay thất bại.
+        Trả về đối tượng trace phục vụ đánh giá.
+        */
+        public async Task<AiEvaluationTraceDto> AskWithTraceAsync(string conversationId, string question, AiUserContext userContext)
+        {
+            var trace = new AiEvaluationTraceDto();
+            var stopwatch = Stopwatch.StartNew();
+
+            try
+            {
+                trace.Answer = await AskAsync(conversationId, question, userContext, trace);
+
+                if (IsAiError(trace.Answer) || trace.Tool == null)
+                    trace.Error = trace.Answer;
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"Evaluation error: {ex.Message}");
+                trace.Error = "Lỗi khi thực thi AI Assistant.";
+            }
+            finally
+            {
+                stopwatch.Stop();
+                trace.ResponseTimeMs = stopwatch.Elapsed.TotalMilliseconds;
+            }
+
+            return trace;
+        }
+        private static void SetResolvedArgument<T>(AiEvaluationTraceDto? trace, string key, T value)
+        {
+            if (trace == null)
+                return;
+
+            trace.ResolvedArguments[key] =
+                JsonSerializer.SerializeToElement(value);
+        }
+        public async Task<string> AskAsync(string conversationId, string question, AiUserContext userContext, AiEvaluationTraceDto? trace = null)
         {
             if (string.IsNullOrWhiteSpace(question))
             {
                 return "Vui lòng nhập câu hỏi.";
             }
-
+            bool coQuyenXem =_phanQuyenService.CoQuyenXem(userContext.TenQuyen, "AI");
+            if(!coQuyenXem)
+                return "Bạn không có quyền sử dụng AI Assistant";
+            NhanVien? nguoiDangNhap = await _nhanVienService.GetEmployeeByIdAsync(userContext.MaNV);
+            if(nguoiDangNhap == null)
+                return "Không xác định được thông tin người đăng nhập";
+            userContext.MaPB = nguoiDangNhap.MaPB;
+            if(userContext.TenQuyen == "Trưởng phòng" && (userContext.MaPB == null || userContext.MaPB <= 0))
+                return "Không xác định được phòng ban quản lý";
             var apiKey = Environment.GetEnvironmentVariable("OPENAI_API_KEY");
 
             if (string.IsNullOrWhiteSpace(apiKey))
             {
                 return "Chưa cấu hình OPENAI_API_KEY.";
             }
-
             List<ChatMessage> history =
                 _chatHistoryService.GetHistory(conversationId);
             ChatContext context = _chatHistoryService.GetContext(conversationId);
@@ -209,13 +390,42 @@ namespace QuanLyNhanSu.API.Services
                 }
             );
 
-            List<PhongBan> danhSachPhongBan = await _phongBanService.GetAllDepartmentsAsync();
-            string danhSachPhongBanJson = JsonSerializer.Serialize(danhSachPhongBan
+            List<PhongBan> danhSachPhongBanDuocPhepXem;
+            if(userContext.TenQuyen == "Trưởng phòng" && userContext.MaPB is int maPBQuanLy)
+            {
+                PhongBan? phongBan = await _phongBanService.GetDepartmentByIdAsync(maPBQuanLy);
+                if(phongBan == null)
+                    return "Không tìm thấy phòng ban tương ứng";
+                danhSachPhongBanDuocPhepXem = new List<PhongBan>();
+                danhSachPhongBanDuocPhepXem.Add(phongBan);
+            }
+            else if(userContext.TenQuyen is "Quản trị viên" or
+                "Nhân viên nhân sự" or 
+                "Kế toán" or 
+                "Ban giám đốc")
+            {
+                danhSachPhongBanDuocPhepXem = await _phongBanService.GetAllDepartmentsAsync();
+            }
+            else
+            {
+                danhSachPhongBanDuocPhepXem = new List<PhongBan>();
+            }
+            string danhSachPhongBanJson = JsonSerializer.Serialize(danhSachPhongBanDuocPhepXem
                 .Select(x => new {x.MaPB, x.TenPB}));
-            List<NhanVien> danhSachNhanVien = await _nhanVienService.GetAllEmployeesAsync();
-            string danhSachNhanVienJson = JsonSerializer.Serialize(danhSachNhanVien
+            List<NhanVien> danhSachNhanVienDuocPhepXem;
+            if(userContext.TenQuyen == "Trưởng phòng" && userContext.MaPB is int maPhongBanQuanLy)
+                danhSachNhanVienDuocPhepXem = await _nhanVienService.GetEmployeesByDepartmentAsync(maPhongBanQuanLy);
+            else if(userContext.TenQuyen is 
+                "Quản trị viên" or 
+                "Nhân viên nhân sự" or 
+                "Kế toán" or 
+                "Ban giám đốc")
+                danhSachNhanVienDuocPhepXem = await _nhanVienService. GetAllEmployeesAsync();
+            else
+                danhSachNhanVienDuocPhepXem = new List<NhanVien>();
+            string danhSachNhanVienJson = JsonSerializer.Serialize(danhSachNhanVienDuocPhepXem
                 .Select(x => new {x.MaNV, x.HoTen, x.MaPB}));
-            string danhSachTrangThaiJson = JsonSerializer.Serialize(danhSachNhanVien
+            string danhSachTrangThaiJson = JsonSerializer.Serialize(danhSachNhanVienDuocPhepXem
                 .Select(x => x.TrangThai)
                 .Distinct());
 
@@ -236,7 +446,29 @@ namespace QuanLyNhanSu.API.Services
                 I. DANH SÁCH TOOL
 
                 1. Tổng quan và thống kê
-                - get_overview: Tổng quan tình hình nhân sự.
+                - get_overview: Thống kê tổng quan nhân sự toàn công ty.
+                    Tool này cung cấp các thông tin:
+                    + Tổng số nhân viên.
+                    + Tổng số nhân viên đang làm việc.
+                    + Tổng số phòng ban.
+                    + Tổng số đơn nghỉ phép đang chờ duyệt.
+
+                    Sử dụng khi người dùng hỏi số lượng của một
+                    hoặc nhiều chỉ tiêu trên trong phạm vi toàn công ty,
+                    không yêu cầu danh sách chi tiết, không có điều kiện
+                    lọc bổ sung và không giới hạn theo kỳ thời gian.
+
+                    Các từ "hiện tại", "hiện có", "bây giờ"
+                    khi hỏi số liệu tổng quan không đồng nghĩa
+                    với yêu cầu thống kê theo tháng hiện tại.
+
+                    Không sử dụng tool này khi người dùng yêu cầu
+                    thống kê theo từng nhóm, theo kỳ thời gian
+                    hoặc danh sách nhân viên cụ thể.
+
+                    Không truyền arguments.
+                    employeeReference = "none".
+                    periodReference = "none".
                 - get_attendance: Thống kê chấm công toàn công ty theo tháng/năm.
                 - get_leave: Thống kê nghỉ phép toàn công ty theo tháng/năm.
                 - get_payroll: Thống kê bảng lương toàn công ty theo tháng/năm.
@@ -282,10 +514,17 @@ namespace QuanLyNhanSu.API.Services
                 Arguments: maNV hoặc hoTen; có thể thêm maPB, tenPB.
 
                 - get_rewards_discipline_by_employee: Khen thưởng và kỷ luật.
-                Arguments: maNV hoặc hoTen; có thể thêm maPB, tenPB, loai.
-                Nếu chỉ hỏi khen thưởng: loai = "Khen thưởng".
-                Nếu chỉ hỏi kỷ luật: loai = "Kỷ luật".
-                Nếu hỏi chung cả hai: không truyền loai.
+                Arguments: maNV hoặc hoTen; có thể thêm maPB, tenPB.
+
+                Quy tắc bắt buộc đối với arguments.loai:
+                - Chỉ hỏi khen thưởng: bắt buộc truyền
+                    loai = "Khen thưởng".
+                - Chỉ hỏi kỷ luật: bắt buộc truyền
+                    loai = "Kỷ luật".
+                - Hỏi chung cả khen thưởng và kỷ luật:
+                    không truyền loai.
+                - Không được bỏ sót loai khi người dùng
+                    chỉ yêu cầu một trong hai loại.
 
                 4. Khác
 
@@ -451,42 +690,71 @@ namespace QuanLyNhanSu.API.Services
 
                 IV. NHẬN DIỆN NHÂN VIÊN
 
-                Chỉ áp dụng bước nhận diện tên/mã khi employeeReference = "explicit".
+                Chỉ áp dụng bước nhận diện tên/mã khi
+                employeeReference = "explicit".
 
-                - Đối chiếu tên nhân viên với danh sách Backend cung cấp.
-                - Hiểu tên đầy đủ, tên không dấu, tên một phần và cách gọi tự nhiên.
-                - Nếu xác định duy nhất một nhân viên, truyền maNV tương ứng.
-                - Nếu nhiều nhân viên phù hợp, giữ hoTen người dùng cung cấp;
-                không tự chọn một maNV.
-                - Nếu không tìm thấy nhân viên, giữ hoTen gốc;
-                không tự tạo maNV.
-                - Nếu người dùng cung cấp mã nhân viên, giữ nguyên mã đó
-                để Backend xác minh, kể cả khi mã không có trong danh sách.
-                - Nếu người dùng cung cấp cả mã và tên, truyền đầy đủ
-                maNV và hoTen để Backend kiểm tra tính nhất quán.
+                - Nếu người dùng cung cấp mã nhân viên,
+                truyền maNV đúng theo giá trị được cung cấp.
+
+                - Nếu người dùng cung cấp tên nhân viên,
+                truyền hoTen theo nội dung người dùng cung cấp.
+
+                - Không tự chuyển tên nhân viên thành maNV,
+                kể cả khi xác định được duy nhất một nhân viên
+                trong danh sách tham chiếu.
+
+                - Không tự bổ sung họ tên đầy đủ khi người dùng
+                chỉ cung cấp một phần tên.
+
+                - Giữ nguyên tên không dấu nếu người dùng
+                nhập tên không dấu.
+
+                - Nếu người dùng cung cấp cả mã và tên nhân viên,
+                truyền đầy đủ maNV và hoTen để Backend
+                kiểm tra tính nhất quán.
+
+                - Nếu có nhiều nhân viên phù hợp,
+                không tự lựa chọn một nhân viên.
+                Truyền tên người dùng cung cấp để Backend xử lý.
+
+                - Nếu không tìm thấy nhân viên trong danh sách
+                tham chiếu, vẫn giữ nguyên thông tin người dùng
+                cung cấp để Backend xác minh.
+
                 - Nếu câu hỏi nêu cả nhân viên và phòng ban,
-                phải giữ đầy đủ điều kiện phòng ban để Backend xác minh.
-                - Không lấy MaNV từ ChatContext để thay thế một nhân viên
-                mới được người dùng nêu rõ.
+                phải giữ đầy đủ điều kiện phòng ban.
+
+                - Không lấy MaNV từ ChatContext để thay thế
+                một nhân viên mới được người dùng nêu rõ.
+
+                - Backend chịu trách nhiệm chuẩn hóa tên,
+                xác minh sự tồn tại, xử lý trùng tên
+                và xác định mã nhân viên.
 
                 V. NHẬN DIỆN PHÒNG BAN
 
-                - Đối chiếu với danh sách phòng ban Backend cung cấp.
-                - Hiểu tên đầy đủ, viết tắt, không dấu và cách diễn đạt tương đương.
-                - Nếu xác định duy nhất một phòng ban, truyền maPB tương ứng.
-                - Nếu không xác định được hoặc có nhiều phòng ban phù hợp,
-                giữ tenPB người dùng đề cập để Backend xử lý.
-                - Không tự tạo maPB hoặc chọn đại một phòng ban.
-                - Nếu người dùng yêu cầu một phòng ban cụ thể,
-                maPB phải là phòng ban ĐƯỢC YÊU CẦU,
-                không phải phòng ban thực tế của nhân viên.
-                - Không bỏ điều kiện phòng ban nếu phát hiện mâu thuẫn
-                giữa phòng ban yêu cầu và hồ sơ nhân viên.
-                - Không tự thêm phòng ban từ hồ sơ nhân viên
-                khi người dùng không yêu cầu và ngữ cảnh không liên quan.
-                - Nếu người dùng tham chiếu "phòng đó",
-                chỉ sử dụng thông tin đã có căn cứ trong lịch sử/ngữ cảnh.
-                - Không tự chọn một phòng ban khi ngữ cảnh không rõ.
+                - Nếu người dùng cung cấp mã phòng ban,
+                truyền maPB theo giá trị được cung cấp.
+
+                - Nếu người dùng cung cấp tên phòng ban,
+                truyền tenPB theo nội dung người dùng cung cấp.
+
+                - Không tự chuyển tên phòng ban thành maPB,
+                kể cả khi xác định được duy nhất một phòng ban.
+
+                - Không tự bổ sung phòng ban từ hồ sơ nhân viên.
+
+                - Nếu người dùng nêu cả nhân viên và phòng ban,
+                giữ đầy đủ hai điều kiện để Backend xác minh.
+
+                - Không tự thay đổi phòng ban được yêu cầu
+                nếu phát hiện mâu thuẫn với hồ sơ nhân viên.
+
+                - Nếu người dùng tham chiếu phòng ban trước đó,
+                chỉ sử dụng ngữ cảnh đã được Backend xác minh.
+
+                - Backend chịu trách nhiệm chuẩn hóa tên,
+                xác minh và xác định mã phòng ban.
 
                 VI. NHẬN DIỆN TRẠNG THÁI
 
@@ -569,17 +837,72 @@ namespace QuanLyNhanSu.API.Services
 
                 VIII. QUY TẮC CHỌN TOOL
 
-                - Hỏi hồ sơ một nhân viên: get_employee_by_name.
-                - Hỏi một nhóm theo phòng ban: get_employees_by_department
-                hoặc search_employees khi cần kết hợp điều kiện.
-                - Hỏi một nhóm theo chức vụ: get_employees_by_position.
-                - Hỏi một nhóm theo trạng thái: get_employees_by_status.
-                - Hỏi lọc nhiều điều kiện: ưu tiên search_employees.
+                PHÂN BIỆT THỐNG KÊ VÀ LIỆT KÊ
+
+                - Nếu người dùng chỉ yêu cầu tổng số nhân viên,
+                số nhân viên đang làm việc, tổng số phòng ban
+                hoặc số đơn nghỉ phép chờ duyệt trên toàn công ty,
+                không giới hạn kỳ thời gian và không có điều kiện
+                lọc bổ sung, sử dụng get_overview.
+
+                - Nếu người dùng yêu cầu thống kê số lượng
+                nhân viên theo từng phòng ban:
+                get_employees_by_department_summary.
+
+                - Nếu người dùng yêu cầu thống kê số lượng
+                nhân viên theo từng chức vụ:
+                get_employees_by_position_summary.
+
+                - Nếu người dùng yêu cầu thống kê số lượng
+                nhân viên theo từng trạng thái:
+                get_employees_by_status_summary.
+
+                - Phân biệt yêu cầu số lượng với yêu cầu
+                danh sách nhân viên cụ thể.
+
+                TRA CỨU VÀ LIỆT KÊ NHÂN VIÊN
+
+                - Hỏi hồ sơ một nhân viên:
+                get_employee_by_name.
+
+                - Liệt kê nhân viên theo một phòng ban:
+                get_employees_by_department.
+
+                - Liệt kê nhân viên theo một chức vụ:
+                get_employees_by_position.
+
+                - Liệt kê nhân viên theo một trạng thái:
+                get_employees_by_status.
+
+                - Khi kết hợp nhiều điều kiện lọc nhân viên:
+                sử dụng search_employees.
+
+                - Ưu tiên tool chuyên biệt khi tool đó
+                đáp ứng đầy đủ yêu cầu của người dùng.
+
+                - Không sử dụng search_employees thay cho
+                get_overview khi người dùng chỉ yêu cầu
+                các chỉ tiêu tổng quan mà get_overview hỗ trợ.
 
                 PHÂN BIỆT PHẠM VI CHẤM CÔNG, NGHỈ PHÉP VÀ BẢNG LƯƠNG
 
                 - Thống kê chấm công toàn công ty: get_attendance.
-                - Thống kê nghỉ phép toàn công ty: get_leave.
+                - Thống kê nghỉ phép toàn công ty theo tháng, 
+                năm hoặc kỳ dữ liệu được tham chiếu:
+                get_leave.
+
+                - Nếu chỉ hỏi tổng số đơn nghỉ phép đang
+                chờ duyệt trên toàn hệ thống, không giới hạn
+                kỳ thời gian, sử dụng get_overview.
+
+                - Không tự giới hạn số đơn nghỉ phép chờ duyệt
+                vào tháng hiện tại khi người dùng chỉ hỏi
+                số lượng tổng quan.
+
+                - Với các yêu cầu thống kê nghỉ phép toàn công ty
+                khác mà get_overview không hỗ trợ,
+                sử dụng get_leave theo quy tắc thời gian
+                của hệ thống.
                 - Thống kê bảng lương toàn công ty: get_payroll.
 
                 - Tra cứu chấm công của một nhân viên cụ thể:
@@ -666,17 +989,15 @@ namespace QuanLyNhanSu.API.Services
 
                 Ví dụ 11
                 Câu hỏi: "Cho tôi thông tin khen thưởng của Trần Thị Bình"
-                Nếu MaNV của Trần Thị Bình là 2:
-                {"tool":"get_rewards_discipline_by_employee","employeeReference":"explicit","periodReference":"none","arguments":{"maNV":2,"loai":"Khen thưởng"}}
-
+                {"tool":"get_rewards_discipline_by_employee","employeeReference":"explicit","periodReference":"none","arguments":{"hoTen":"Trần Thị Bình","loai":"Khen thưởng"}}
+                
                 Ví dụ 12
                 Câu hỏi: "Người đó có bị kỷ luật không?"
                 {"tool":"get_rewards_discipline_by_employee","employeeReference":"context","periodReference":"none","arguments":{"loai":"Kỷ luật"}}
 
                 Ví dụ 13
                 Câu hỏi: "Cho tôi bảng lương Nguyễn Văn An tháng 9/2026"
-                Nếu Nguyễn Văn An có MaNV = 1:
-                {"tool":"get_payroll_by_employee","employeeReference":"explicit","periodReference":"explicit","arguments":{"maNV":1,"thang":9,"nam":2026}}
+                {"tool":"get_payroll_by_employee","employeeReference":"explicit","periodReference":"explicit","arguments":{"hoTen":"Nguyễn Văn An","thang":9,"nam":2026}}
 
                 Ví dụ 14
                 Ngữ cảnh trước:
@@ -897,6 +1218,44 @@ namespace QuanLyNhanSu.API.Services
                 ?? new Dictionary<string, JsonElement>();
 
             string employeeReference = toolRequest.EmployeeReference;
+            if (trace != null)
+            {
+                trace.Tool = toolRequest.Tool;
+                trace.EmployeeReference = toolRequest.EmployeeReference;
+                trace.PeriodReference = toolRequest.PeriodReference;
+                trace.Arguments = new Dictionary<string, JsonElement>(arguments);
+            }
+            if(tool != "general")
+            {
+                var maChucNang = GetRequiredPermission(tool);
+                
+                if(maChucNang == null || !_phanQuyenService.CoQuyenXem(userContext.TenQuyen, maChucNang))
+                {
+                    answer = "Truy cập bị từ chối do không xác định được chức năng hoặc không đủ quyền";
+                    _chatHistoryService.AddMessage(
+                        conversationId,
+                        new ChatMessage
+                        {
+                            Role = "assistant",
+                            Content = answer
+                        }
+                    );
+                    return answer;
+                }
+                if(userContext.TenQuyen == "Trưởng phòng" && IsCompanyWideTool(tool))
+                {
+                    answer = "Bạn không có quyền truy cập dữ liệu toàn công ty";
+                    _chatHistoryService.AddMessage(
+                        conversationId,
+                        new ChatMessage
+                        {
+                            Role = "assistant",
+                            Content = answer
+                        }
+                    );
+                    return answer;
+                }
+            }
             if(employeeReference == "context")
             {
                 if(context.MaNV == null)
@@ -1071,6 +1430,17 @@ namespace QuanLyNhanSu.API.Services
                 context.LastTool = tool;
                 _chatHistoryService.UpdateContext(conversationId, context);
             }
+            if (trace != null)
+            {
+                trace.ResolvedArguments =
+                    new Dictionary<string, JsonElement>(arguments);
+            }
+            if (laThongKeTheoThang)
+            {
+                SetResolvedArgument(trace, "thang", thangTK);
+                SetResolvedArgument(trace, "nam", namTK);
+            }
+            object? thongKeBoSung = null;
             object? duLieu;
             string? phongBanDaXacMinh = null;
             int? thangDaTruyVan = null;
@@ -1149,7 +1519,7 @@ namespace QuanLyNhanSu.API.Services
 
                 case "get_employee_by_name":
                 {
-                    var result = await ResolveEmployeeAsync(arguments);
+                    var result = ResolveEmployee(arguments, danhSachNhanVienDuocPhepXem, danhSachPhongBanDuocPhepXem);
                     if(result.Error != null || result.MaNV == null)
                     {
                         answer = result.Error ?? "Không xác định được nhân viên";
@@ -1184,16 +1554,17 @@ namespace QuanLyNhanSu.API.Services
                         return answer;
                     }
                     context.MaNV = result.MaNV.Value;
+                    SetResolvedArgument(trace, "maNV", result.MaNV.Value);
                     context.MaPB = null;
                     context.LastTool = tool;
                     _chatHistoryService.UpdateContext(conversationId, context);
-                    duLieu = nhanVienTheoMa;
+                    duLieu = BuildEmployeeData(nhanVienTheoMa);
                     break;
                 }
 
                 case "get_employees_by_department":
                 {
-                    var result = await ResolveDepartmentAsync(arguments);
+                    var result = ResolveDepartment(arguments, danhSachPhongBanDuocPhepXem);
                     if(result.Error != null || result.MaPB == null)
                     {
                         answer = result.Error ?? "Không xác định được phòng ban";
@@ -1210,6 +1581,20 @@ namespace QuanLyNhanSu.API.Services
                         return answer;
                     }
                     int maPB = result.MaPB.Value;
+                    if(userContext.TenQuyen == "Trưởng phòng" && userContext.MaPB != maPB)
+                    {
+                        answer = "Bạn không có quyền truy cập dữ liệu phòng ban này";
+                        _chatHistoryService.AddMessage(
+                            conversationId,
+                            new ChatMessage
+                            {
+                                Role = "assistant",
+                                Content = answer
+                            }
+                        );
+                        return answer;
+                    }
+                    SetResolvedArgument(trace, "maPB", maPB);
                     PhongBan? phongBanTheoMa = await _phongBanService.GetDepartmentByIdAsync(maPB);
                     if(phongBanTheoMa == null)
                     {
@@ -1231,9 +1616,15 @@ namespace QuanLyNhanSu.API.Services
                     context.LastTool = tool;
                     _chatHistoryService.UpdateContext(conversationId, context);
                     phongBanDaXacMinh = phongBanTheoMa.TenPB;
-                    List<NhanVien> nhanVienPhongBan = await _nhanVienService.GetEmployeesByDepartmentAsync (maPB);
+                    List<NhanVien> nhanVienPhongBan = danhSachNhanVienDuocPhepXem
+                        .Where(x => x.MaPB == maPB)
+                        .ToList();
                     if (nhanVienPhongBan.Count == 0)
                     {
+                        if (trace != null)
+                        {
+                            trace.Data = JsonSerializer.SerializeToElement(nhanVienPhongBan);
+                        }
                         answer = "Phòng ban này hiện không có nhân viên";
 
                         _chatHistoryService.AddMessage(
@@ -1248,7 +1639,9 @@ namespace QuanLyNhanSu.API.Services
                         return answer;
                     }
 
-                    duLieu = nhanVienPhongBan;
+                    duLieu = nhanVienPhongBan
+                        .Select(x => BuildEmployeeData(x))
+                        .ToList();
                     break;
                 }
 
@@ -1270,14 +1663,57 @@ namespace QuanLyNhanSu.API.Services
 
                         return answer;
                     }
+                    string tuKhoa = TextNormalizer.NormalizeText(tenCV);
+                    if(string.IsNullOrWhiteSpace(tuKhoa))
+                    {
+                        answer = "Thiếu tên chức vụ";
+
+                        _chatHistoryService.AddMessage(
+                            conversationId,
+                            new ChatMessage
+                            {
+                                Role = "assistant",
+                                Content = answer
+                            }
+                        );
+
+                        return answer;
+                    }
+                    List<ChucVu> danhSachChucVu = await _chucVuService.GetAllPositionsAsync();
+                    List<int> danhSachMaCV = danhSachChucVu
+                        .Where(x => TextNormalizer.NormalizeText(x.TenCV).Contains(tuKhoa))
+                        .Select(x => x.MaCV)
+                        .ToList();
+                    if(danhSachMaCV.Count == 0)
+                    {
+                        answer = "Không tìm thấy chức vụ";
+
+                        _chatHistoryService.AddMessage(
+                            conversationId,
+                            new ChatMessage
+                            {
+                                Role = "assistant",
+                                Content = answer
+                            }
+                        );
+                        return answer;
+                    }
                     context.MaNV = null;
                     context.MaPB = null;
                     context.LastTool = tool;
                     _chatHistoryService.UpdateContext(conversationId, context);
-                    List<NhanVien> nhanVienChucVu = await _nhanVienService.GetEmployeesByPositionAsync(tenCV);
+                    
+                    List<NhanVien> nhanVienChucVu = danhSachNhanVienDuocPhepXem
+                        .Where(x => x.MaCV.HasValue && danhSachMaCV.Contains(x.MaCV.Value))
+                        .ToList();
+        
 
                     if (nhanVienChucVu.Count == 0)
                     {
+                        if (trace != null)
+                        {
+                            trace.Data = JsonSerializer.SerializeToElement(nhanVienChucVu);
+                        }
                         answer = $"Không tìm thấy nhân viên có chức vụ {tenCV}";
 
                         _chatHistoryService.AddMessage(
@@ -1292,7 +1728,9 @@ namespace QuanLyNhanSu.API.Services
                         return answer;
                     }
 
-                    duLieu = nhanVienChucVu;
+                    duLieu = nhanVienChucVu
+                        .Select(x => BuildEmployeeData(x))
+                        .ToList();
                     break;
                 }
 
@@ -1314,14 +1752,38 @@ namespace QuanLyNhanSu.API.Services
 
                         return answer;
                     }
+                    
+                    string tuKhoa = TextNormalizer.NormalizeText(trangThai);
+                    if(string.IsNullOrWhiteSpace(tuKhoa))
+                    {
+                        answer = "Chưa rõ trạng thái cần tìm";
+
+                        _chatHistoryService.AddMessage(
+                            conversationId,
+                            new ChatMessage
+                            {
+                                Role = "assistant",
+                                Content = answer
+                            }
+                        );
+
+                        return answer;
+                    }
                     context.MaNV = null;
                     context.MaPB = null;
                     context.LastTool = tool;
                     _chatHistoryService.UpdateContext(conversationId, context);
-                    List<NhanVien> nhanVienTrangThai = await _nhanVienService.GetEmployeesByStatusAsync(trangThai);
+                    List<NhanVien> nhanVienTrangThai = danhSachNhanVienDuocPhepXem
+                        .Where(x => !string.IsNullOrWhiteSpace(x.TrangThai)
+                        && TextNormalizer.NormalizeText(x.TrangThai).Contains(tuKhoa))
+                        .ToList();
 
                     if (nhanVienTrangThai.Count == 0)
                     {
+                        if (trace != null)
+                        {
+                            trace.Data = JsonSerializer.SerializeToElement(nhanVienTrangThai);
+                        }
                         answer = $"Không tìm thấy nhân viên {trangThai}";
 
                         _chatHistoryService.AddMessage(
@@ -1336,13 +1798,15 @@ namespace QuanLyNhanSu.API.Services
                         return answer;
                     }
 
-                    duLieu = nhanVienTrangThai;
+                    duLieu = nhanVienTrangThai
+                        .Select(x => BuildEmployeeData(x))
+                        .ToList();
                     break;
                 }
 
                 case "get_contracts_by_employee":
                 {
-                    var result = await ResolveEmployeeAsync(arguments);
+                    var result = ResolveEmployee(arguments, danhSachNhanVienDuocPhepXem, danhSachPhongBanDuocPhepXem);
                     if(result.Error != null || result.MaNV == null)
                     {
                         answer = result.Error ?? "Không xác định được nhân viên";
@@ -1357,6 +1821,7 @@ namespace QuanLyNhanSu.API.Services
                         return answer;
                     }
                     int maNV = result.MaNV.Value;
+                    SetResolvedArgument(trace, "maNV", maNV);
                     context.MaNV = result.MaNV.Value;
                     context.MaPB = null;
                     context.LastTool = tool;
@@ -1365,6 +1830,10 @@ namespace QuanLyNhanSu.API.Services
 
                     if (hopDongNhanVien.Count == 0)
                     {
+                        if (trace != null)
+                    {
+                        trace.Data = JsonSerializer.SerializeToElement(hopDongNhanVien);
+                    }
                         answer = "Không tìm thấy hợp đồng phù hợp";
 
                         _chatHistoryService.AddMessage(
@@ -1378,7 +1847,16 @@ namespace QuanLyNhanSu.API.Services
 
                         return answer;
                     }
-                    duLieu = hopDongNhanVien;
+                    duLieu = hopDongNhanVien
+                        .Select(x => new
+                        {
+                            x.MaNV,
+                            x.MaLoaiHD,
+                            x.NgayBatDau,
+                            x.NgayKetThuc,
+                            x.TrangThai
+                        })
+                        .ToList();
                     break;
                 }
 
@@ -1391,7 +1869,7 @@ namespace QuanLyNhanSu.API.Services
                     string? trangThai = GetStringArgument(arguments, "trangThai");
                     if(arguments.ContainsKey("maPB") || arguments.ContainsKey("tenPB"))
                     {
-                        var result = await ResolveDepartmentAsync(arguments);
+                        var result = ResolveDepartment(arguments, danhSachPhongBanDuocPhepXem);
                         if(result.Error != null || result.MaPB == null)
                         {
                             answer = result.Error ?? "Không xác định được phòng ban";
@@ -1408,6 +1886,22 @@ namespace QuanLyNhanSu.API.Services
                             return answer;
                         }
                         maPB = result.MaPB.Value;
+                        if(userContext.TenQuyen == "Trưởng phòng" && userContext.MaPB != maPB)
+                        {
+                            answer = "Không có quyền truy cập";
+
+                            _chatHistoryService.AddMessage(
+                                conversationId,
+                                new ChatMessage
+                                {
+                                    Role = "assistant",
+                                    Content = answer
+                                }
+                            );
+
+                            return answer;
+                        }
+                        SetResolvedArgument(trace, "maPB", maPB.Value);
                         context.MaPB = maPB;
                         context.MaNV = null;
 
@@ -1435,10 +1929,18 @@ namespace QuanLyNhanSu.API.Services
                     context.LastTool = tool;
                     _chatHistoryService.UpdateContext(conversationId, context);
 
-                    List<NhanVien> nhanViens = await _nhanVienService.SearchEmployeesAsync(maNV, hoTen, maPB, tenCV, trangThai);
+                    List<int> danhSachMaNVDuocPhepXem = danhSachNhanVienDuocPhepXem
+                        .Select(x => x.MaNV)
+                        .ToList();
+                    List<NhanVien> nhanViens = await _nhanVienService.SearchEmployeesAsync(
+                        maNV, hoTen, maPB, tenCV, trangThai, danhSachMaNVDuocPhepXem);
 
                     if (nhanViens.Count == 0)
                     {
+                        if (trace != null)
+                        {
+                            trace.Data = JsonSerializer.SerializeToElement(nhanViens);
+                        }
                         answer =
                             "Không tìm thấy nhân viên phù hợp";
 
@@ -1454,7 +1956,9 @@ namespace QuanLyNhanSu.API.Services
                         return answer;
                     }
 
-                    duLieu = nhanViens;
+                    duLieu = nhanViens
+                        .Select(x => BuildEmployeeData(x))
+                        .ToList();
                     break;
                 }
 
@@ -1462,7 +1966,7 @@ namespace QuanLyNhanSu.API.Services
                 {
                     int? thangInt = null;
                     int? namInt = null;
-                    var result = await ResolveEmployeeAsync(arguments);
+                    var result = ResolveEmployee(arguments, danhSachNhanVienDuocPhepXem, danhSachPhongBanDuocPhepXem);
 
                     if (result.Error != null || result.MaNV == null)
                     {
@@ -1481,6 +1985,7 @@ namespace QuanLyNhanSu.API.Services
                     }
 
                     int maNV = result.MaNV.Value;
+                    SetResolvedArgument(trace, "maNV", maNV);
                     int? thangArg = GetIntArgument(arguments, "thang");
                     if (arguments.ContainsKey("thang"))
                     {
@@ -1535,6 +2040,10 @@ namespace QuanLyNhanSu.API.Services
 
                     if (chamCongNhanVien.Count == 0)
                     {
+                        if (trace != null)
+                        {
+                            trace.Data = JsonSerializer.SerializeToElement(chamCongNhanVien);
+                        }
                         answer =
                             "Không tìm thấy dữ liệu chấm công phù hợp";
 
@@ -1550,7 +2059,18 @@ namespace QuanLyNhanSu.API.Services
                         return answer;
                     }
 
-                    duLieu = chamCongNhanVien;
+                    duLieu = chamCongNhanVien
+                        .Select(x => new
+                        {
+                            x.MaNV,
+                            x.MaCa,
+                            x.NgayChamCong,
+                            x.GioVao,
+                            x.GioRa,
+                            x.SoGioLam,
+                            x.TrangThai
+                        });
+                    thongKeBoSung = BuildAttendanceSummary(chamCongNhanVien);
                     break;
                 }
 
@@ -1558,7 +2078,7 @@ namespace QuanLyNhanSu.API.Services
                 {
                     int? thangInt = null;
                     int? namInt = null;
-                    var result = await ResolveEmployeeAsync(arguments);
+                    var result = ResolveEmployee(arguments, danhSachNhanVienDuocPhepXem, danhSachPhongBanDuocPhepXem);
 
                     if (result.Error != null || result.MaNV == null)
                     {
@@ -1577,6 +2097,7 @@ namespace QuanLyNhanSu.API.Services
                     }
 
                     int maNV = result.MaNV.Value;
+                    SetResolvedArgument(trace, "maNV", maNV);
                     int? thangArg = GetIntArgument(arguments, "thang");
                     if(arguments.ContainsKey("thang"))
                     {
@@ -1623,6 +2144,17 @@ namespace QuanLyNhanSu.API.Services
                         namInt = DateTime.Today.Year;
                     context.MaNV = result.MaNV.Value;
                     context.MaPB = null;
+                    if (trace != null)
+                    {
+                        trace.ResolvedArguments.Remove("thang");
+                        trace.ResolvedArguments.Remove("nam");
+
+                        if (thangInt.HasValue)
+                            SetResolvedArgument(trace, "thang", thangInt.Value);
+
+                        if (namInt.HasValue)
+                            SetResolvedArgument(trace, "nam", namInt.Value);
+                    }
                     context.Thang = thangInt;
                     context.Nam = namInt;
                     context.LastTool = tool;
@@ -1631,6 +2163,10 @@ namespace QuanLyNhanSu.API.Services
 
                     if (nghiPhepNhanVien.Count == 0)
                     {
+                        if (trace != null)
+                        {
+                            trace.Data = JsonSerializer.SerializeToElement(nghiPhepNhanVien);
+                        }
                         answer = "Không tìm thấy đơn phép phù hợp";
 
                         _chatHistoryService.AddMessage(
@@ -1645,7 +2181,15 @@ namespace QuanLyNhanSu.API.Services
                         return answer;
                     }
 
-                    duLieu = nghiPhepNhanVien;
+                    duLieu = nghiPhepNhanVien
+                        .Select(x => new
+                        {
+                            x.MaNV,
+                            x.MaLoaiNP,
+                            x.TuNgay,
+                            x.DenNgay,
+                            x.TrangThai
+                        });
                     break;
                 }
 
@@ -1653,7 +2197,7 @@ namespace QuanLyNhanSu.API.Services
                 {
                     int? thangInt = null;
                     int? namInt = null;
-                    var result = await ResolveEmployeeAsync(arguments);
+                    var result = ResolveEmployee(arguments, danhSachNhanVienDuocPhepXem, danhSachPhongBanDuocPhepXem);
 
                     if (result.Error != null || result.MaNV == null)
                     {
@@ -1672,6 +2216,7 @@ namespace QuanLyNhanSu.API.Services
                     }
 
                     int maNV = result.MaNV.Value;
+                    SetResolvedArgument(trace, "maNV", maNV);
                     int? thangArg = GetIntArgument(arguments, "thang");
                     if(arguments.ContainsKey("thang"))
                     {
@@ -1727,8 +2272,11 @@ namespace QuanLyNhanSu.API.Services
 
                     if (bangLuongNhanVien.Count == 0)
                     {
-                        answer =
-                            "Không tìm thấy bảng lương phù hợp";
+                        if (trace != null)
+                        {
+                            trace.Data = JsonSerializer.SerializeToElement(bangLuongNhanVien);
+                        }
+                        answer = "Không tìm thấy bảng lương phù hợp";
 
                         _chatHistoryService.AddMessage(
                             conversationId,
@@ -1742,13 +2290,25 @@ namespace QuanLyNhanSu.API.Services
                         return answer;
                     }
 
-                    duLieu = bangLuongNhanVien;
+                    duLieu = bangLuongNhanVien
+                        .Select(x => new
+                        {
+                            x.MaNV,
+                            x.Thang,
+                            x.Nam,
+                            x.LuongCoBan,
+                            x.TongPhuCap,
+                            x.TongThuong,
+                            x.TongKhauTru,
+                            x.SoNgayCong,
+                            x.TongLuong
+                        });
                     break;
                 }
 
                 case "get_allowances_by_employee":
                 {
-                    var result = await ResolveEmployeeAsync(arguments);
+                    var result = ResolveEmployee(arguments, danhSachNhanVienDuocPhepXem, danhSachPhongBanDuocPhepXem);
 
                     if (result.Error != null || result.MaNV == null)
                     {
@@ -1767,6 +2327,7 @@ namespace QuanLyNhanSu.API.Services
                     }
 
                     int maNV = result.MaNV.Value;
+                    SetResolvedArgument(trace, "maNV", maNV);
                     context.MaNV = maNV;
                     context.MaPB = null;
                     context.LastTool = tool;
@@ -1775,6 +2336,10 @@ namespace QuanLyNhanSu.API.Services
 
                     if (phuCapNhanVien.Count == 0)
                     {
+                        if (trace != null)
+                        {
+                            trace.Data = JsonSerializer.SerializeToElement(phuCapNhanVien);
+                        }
                         answer = "Không tìm thấy thông tin phụ cấp phù hợp";
 
                         _chatHistoryService.AddMessage(
@@ -1789,12 +2354,23 @@ namespace QuanLyNhanSu.API.Services
                         return answer;
                     }
 
-                    duLieu = phuCapNhanVien;
+                    bool coQuyenXemLuong = _phanQuyenService.CoQuyenXem(
+                        userContext.TenQuyen, "BANG_LUONG");
+                    duLieu = phuCapNhanVien
+                        .Select(x => new
+                    {
+                        x.TenPC,
+                        SoTien = coQuyenXemLuong ? x.SoTien : (decimal?)null,
+                        x.NgayApDung,
+                        x.TrangThai
+                    })
+                    .ToList();
                     break;
                 }
                 case "get_rewards_discipline_by_employee":
                 {
-                    var result = await ResolveEmployeeAsync(arguments);
+                    var result = ResolveEmployee(arguments, danhSachNhanVienDuocPhepXem, danhSachPhongBanDuocPhepXem
+                    );
 
                     if (result.Error != null || result.MaNV == null)
                     {
@@ -1813,6 +2389,7 @@ namespace QuanLyNhanSu.API.Services
                     }
 
                     int maNV = result.MaNV.Value;
+                    SetResolvedArgument(trace, "maNV", maNV);
                     context.MaNV = maNV;
                     context.MaPB = null;
                     context.LastTool = tool;
@@ -1821,6 +2398,10 @@ namespace QuanLyNhanSu.API.Services
                     List<KhenThuongKyLuat> khenThuongKyLuatNhanVien = await _khenThuongKyLuatService.GetRewardsDisciplineByEmployeeAsync (maNV, loai);
                     if(khenThuongKyLuatNhanVien.Count == 0)
                     {
+                        if (trace != null)
+                        {
+                            trace.Data = JsonSerializer.SerializeToElement(khenThuongKyLuatNhanVien);
+                        }
                         answer = "Không tìm thấy thông tin khen thưởng/kỷ luật phù hợp";
 
                         _chatHistoryService.AddMessage(
@@ -1833,7 +2414,18 @@ namespace QuanLyNhanSu.API.Services
                         );
                         return answer;
                     }
-                    duLieu = khenThuongKyLuatNhanVien;
+                    bool coQuyenXemLuong = _phanQuyenService.CoQuyenXem(
+                        userContext.TenQuyen, "BANG_LUONG");
+
+                    duLieu = khenThuongKyLuatNhanVien
+                        .Select(x => new
+                        {
+                            x.MaNV,
+                            x.Loai,
+                            SoTien = coQuyenXemLuong ? x.SoTien : (decimal?)null,
+                            x.NgayQuyetDinh
+                        })
+                        .ToList();
                     break;
                 }
                 case "general":
@@ -1882,6 +2474,28 @@ namespace QuanLyNhanSu.API.Services
             _chatHistoryService.UpdateContext(conversationId, context);
             var duLieuNhanSu =
                 JsonSerializer.Serialize(duLieu);
+            string thongKeNhanSu = thongKeBoSung == null
+                ? string.Empty
+                : $"""
+                    Thống kê đã được Backend tính toán:
+                    {JsonSerializer.Serialize(thongKeBoSung)}
+
+                    Quy tắc sử dụng thống kê:
+                    - Sử dụng chính xác các số liệu thống kê
+                    đã được Backend tính toán.
+                    - Không tự đếm lại các bản ghi.
+                    - Phân biệt tổng số bản ghi và số ngày chấm công.
+                    - Sử dụng SoNgayChamCong khi trả lời
+                    tổng số ngày có bản ghi chấm công.
+                    - Số ngày đi trễ đã nằm trong tổng số
+                    ngày chấm công, không cộng thêm.
+                    - Không tự suy diễn thời gian đi trễ
+                    nếu không có dữ liệu xác nhận.
+                    """;
+            if (trace != null)
+            {
+                trace.Data = JsonSerializer.SerializeToElement(duLieu);
+            }
             //Console.WriteLine($"DEBUG TOOL: {tool}");
             //Console.WriteLine($"DEBUG DATA: {duLieuNhanSu}");
 
@@ -1959,6 +2573,8 @@ namespace QuanLyNhanSu.API.Services
             Dữ liệu thực tế do Backend cung cấp:
             {duLieuNhanSu}
 
+            {thongKeNhanSu}
+
             Câu hỏi của người dùng:
             {question}
             """;
@@ -1966,6 +2582,7 @@ namespace QuanLyNhanSu.API.Services
             answer = await SendToOpenAIAsync(answerPrompt,apiKey);
             if(IsAiError(answer))
                 return answer;
+            SetBehavior(trace, "answer");
             _chatHistoryService.AddMessage(
                 conversationId,
                 new ChatMessage

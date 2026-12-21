@@ -9,11 +9,13 @@ using QuanLyNhanSu.API.Services.Interfaces;
 var builder = WebApplication.CreateBuilder(args);
 
 builder.Services.AddControllers();
-
+// Đăng ký QuanLyNhanSuDbContext vào DI Container
+// và cấu hình sử dụng SQL Server với chuỗi kết nối
+// được đọc từ hệ thống cấu hình ứng dụng.
 builder.Services.AddDbContext<QuanLyNhanSuDbContext>(options =>
     options.UseSqlServer(
         builder.Configuration.GetConnectionString("DefaultConnection")
-    )
+    )           
 );
 builder.Services.AddCors(options =>
 {
@@ -29,6 +31,7 @@ builder.Services.AddCors(options =>
             .AllowAnyMethod();
     });
 });
+// vòng đời instance = 1 HTTP request
 builder.Services.AddScoped<AuthService>();
 builder.Services.AddScoped<NghiPhepService>();
 builder.Services.AddScoped<BangLuongService>();
@@ -36,14 +39,17 @@ builder.Services.AddScoped<ThongKeService>();
 builder.Services.AddScoped<HrmAnalyticsService>();
 builder.Services.AddHttpClient<AiService>();
 builder.Services.AddScoped<INhanVienService, NhanVienService>();
-builder.Services.AddScoped<IHopDongService, HopDongService>();
-builder.Services.AddSingleton<IChatHistoryService, ChatHistoryService>();
+builder.Services.AddScoped<IHopDongService, HopDongService>(); 
+// vòng đời instance gắn với 1 lần khởi động BE, ko phụ thuộc phiên đăng nhập
+builder.Services.AddSingleton<IChatHistoryService, ChatHistoryService>(); 
 builder.Services.AddScoped<IChamCongService, ChamCongService>();
 builder.Services.AddScoped<INghiPhepService, NghiPhepService>();
 builder.Services.AddScoped<IBangLuongService, BangLuongService>();
 builder.Services.AddScoped<IPhuCapService, PhuCapService>();
 builder.Services.AddScoped<IKhenThuongKyLuatService, KhenThuongKyLuatService>();
 builder.Services.AddScoped<IPhongBanService, PhongBanService>();
+builder.Services.AddScoped<PhanQuyenService>();
+builder.Services.AddScoped<IChucVuService, ChucVuService>();
 builder.Services.AddAuthorization();
 builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
     .AddJwtBearer(options =>

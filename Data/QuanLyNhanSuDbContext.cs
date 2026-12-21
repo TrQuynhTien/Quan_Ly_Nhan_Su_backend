@@ -2,8 +2,12 @@ using Microsoft.EntityFrameworkCore;
 using QuanLyNhanSu.API.Models;
 namespace QuanLyNhanSu.API.Data
 {
+    /*khai báo class QLNSDbContext kế thừ DbContext của EF Core
+    để quản lý và tương tác với DB */
     public class QuanLyNhanSuDbContext : DbContext
     {
+        /* gọi constructor của class cha (base) và truyền vào
+             cấu hình chứa trong tham số options */
         public QuanLyNhanSuDbContext(DbContextOptions<QuanLyNhanSuDbContext> options)
             : base(options)
         {
@@ -27,6 +31,11 @@ namespace QuanLyNhanSu.API.Data
         public DbSet<TaiKhoan> TaiKhoans { get; set; } = null!;
         public DbSet<ThongBao> ThongBaos { get; set; } = null!;
         
+        //cho phép truy cập trong class hiện tại và class kế thừa
+        // ghi đè phương thức có sẵn của class cha
+        // OnModeCreating(): phương thức được EF Core gọi khi xây dựng mô hình dữ liệu
+        // ModelBuilder: kiểu dl hỗ trợ cấu hình mô hình dữ liệu
+        // gọi phương thức OnMode... tương ứng của class cha
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
             base.OnModelCreating(modelBuilder);
@@ -40,10 +49,10 @@ namespace QuanLyNhanSu.API.Data
                 .HasIndex(x => x.MaNV)
                 .IsUnique();
             modelBuilder.Entity<NghiPhep>()
-                .HasOne<NhanVien>()
-                .WithMany()
+                .HasOne<NhanVien>() //một đơn phép có thể liên kết với 1 nhân viên duyệt
+                .WithMany() // một nhân viên có thể duyệt nhều đơn phép
                 .HasForeignKey(x => x.NguoiDuyet)
-                .OnDelete(DeleteBehavior.Restrict);
+                .OnDelete(DeleteBehavior.Restrict); // ngăn xóa nhân viên khi còn dữ liệu tham chiếu
             modelBuilder.Entity<NhanVien>()
                 .HasOne<PhongBan>()
                 .WithMany()
