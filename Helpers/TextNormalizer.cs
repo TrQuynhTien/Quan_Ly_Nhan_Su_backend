@@ -10,7 +10,15 @@ namespace QuanLyNhanSu.API.Helpers
         public static string NormalizeDepartmentName(string value)
         {
             string text = NormalizeText(value);
-            return Regex.Replace(text, @"^(phong|pb)\s+", "").Trim();
+            text = Regex.Replace(text, @"^(phong|pb)\s+", "").Trim();
+            return text switch
+            {
+                "cntt" => "cong nghe thong tin",
+                "ns" => "nhan su",
+                "kt" => "ke toan",
+                "kd" => "kinh doanh",
+                _ => text
+            };
         }
         public static string NormalizeText(string value)
         {
