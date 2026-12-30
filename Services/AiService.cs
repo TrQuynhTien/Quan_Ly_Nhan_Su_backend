@@ -2608,18 +2608,17 @@ namespace QuanLyNhanSu.API.Services
                             x.MaNV,
                             x.Loai,
 
-                            LyDo = coQuyenXemLyDoKhenThuong
-                                && x.Loai == "Khen thưởng"
-                                ? x.LyDo
-                                : null,
+                            LyDo = AiSensitiveDataFilter.FilterRewardReason(
+                                x,
+                                coQuyenXemLyDoKhenThuong),
 
-                            SoTien = coQuyenXemLuong
-                                ? x.SoTien
-                                : (decimal?)null,
+                            SoTien = AiSensitiveDataFilter.FilterAmount(
+                                x.SoTien,
+                                coQuyenXemLuong),
 
                             x.NgayQuyetDinh
                         })
-    .ToList();
+                        .ToList();
                     break;
                 }
                 case "general":
