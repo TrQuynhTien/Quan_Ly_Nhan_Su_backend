@@ -348,6 +348,7 @@ namespace QuanLyNhanSu.API.Services
             {
                 stopwatch.Stop();
                 trace.ResponseTimeMs = stopwatch.Elapsed.TotalMilliseconds;
+                trace.EstimatedCostUsd = CalculateEstimatedCostUsd(trace);
             }
 
             return trace;
@@ -527,7 +528,15 @@ namespace QuanLyNhanSu.API.Services
                 Arguments: maNV hoặc hoTen; có thể thêm maPB, tenPB.
 
                 - get_rewards_discipline_by_employee: Khen thưởng và kỷ luật.
-                Arguments: maNV hoặc hoTen; có thể thêm maPB, tenPB.
+                Arguments: maNV hoặc hoTen; có thể thêm maPB, tenPB, loai.
+
+                Quy tắc trích xuất tham số loai:
+                - Nếu chỉ hỏi về khen thưởng, bắt buộc truyền loai = "Khen thưởng".
+                - Nếu chỉ hỏi về kỷ luật, bắt buộc truyền loai = "Kỷ luật".
+                - Nếu hỏi cả khen thưởng và kỷ luật, không truyền loai.
+                - Nhận diện các cách diễn đạt tương đương dựa trên ý nghĩa
+                nghiệp vụ và ngữ cảnh hội thoại.
+                - Không tự tạo giá trị loai ngoài hai giá trị trên.
 
                 Quy tắc bắt buộc đối với arguments.loai:
                 - Chỉ hỏi khen thưởng: bắt buộc truyền
@@ -1249,7 +1258,7 @@ namespace QuanLyNhanSu.API.Services
                 {{{question}}}
                 """;
 
-            string toolJson = await SendToOpenAIAsync(prompt, apiKey);
+            string toolJson = await SendToOpenAIAsync(prompt, apiKey, trace);
 
             Console.WriteLine($"TOOL JSON: {toolJson}");
 
@@ -2564,6 +2573,10 @@ namespace QuanLyNhanSu.API.Services
                     context.LastTool = tool;
                     _chatHistoryService.UpdateContext(conversationId, context);
                     string? loai = GetStringArgument(arguments, "loai");
+                    if (!string.IsNullOrWhiteSpace(loai))
+                    {
+                        SetResolvedArgument(trace, "loai", loai);
+                    }
                     List<KhenThuongKyLuat> khenThuongKyLuatNhanVien = await _khenThuongKyLuatService.GetRewardsDisciplineByEmployeeAsync (maNV, loai);
                     if(khenThuongKyLuatNhanVien.Count == 0)
                     {
@@ -2586,16 +2599,27 @@ namespace QuanLyNhanSu.API.Services
                     }
                     bool coQuyenXemLuong = _phanQuyenService.CoQuyenXem(
                         userContext.TenQuyen, "BANG_LUONG");
+                    bool coQuyenXemLyDoKhenThuong = _phanQuyenService.CoQuyenXem(
+                        userContext.TenQuyen, "AI_XEM_LY_DO_KHEN_THUONG");
 
                     duLieu = khenThuongKyLuatNhanVien
                         .Select(x => new
                         {
                             x.MaNV,
                             x.Loai,
-                            SoTien = coQuyenXemLuong ? x.SoTien : (decimal?)null,
+
+                            LyDo = coQuyenXemLyDoKhenThuong
+                                && x.Loai == "Khen thưởng"
+                                ? x.LyDo
+                                : null,
+
+                            SoTien = coQuyenXemLuong
+                                ? x.SoTien
+                                : (decimal?)null,
+
                             x.NgayQuyetDinh
                         })
-                        .ToList();
+    .ToList();
                     break;
                 }
                 case "general":
@@ -2608,7 +2632,7 @@ namespace QuanLyNhanSu.API.Services
                     nếu không biết thì thành thật không tự bịa.
                     """;
 
-                    answer = await SendToOpenAIAsync(prompt,apiKey);
+                    answer = await SendToOpenAIAsync(prompt,apiKey, trace);
                     if(IsAiError(answer))
                         return answer;
                     _chatHistoryService.AddMessage(
@@ -2773,7 +2797,7 @@ namespace QuanLyNhanSu.API.Services
             {question}
             """;
 
-            answer = await SendToOpenAIAsync(answerPrompt,apiKey);
+            answer = await SendToOpenAIAsync(answerPrompt,apiKey, trace);
             if(IsAiError(answer))
                 return answer;
             SetBehavior(trace, "answer");
@@ -2796,8 +2820,80 @@ namespace QuanLyNhanSu.API.Services
                 StringComparison.OrdinalIgnoreCase
             );
         }
+        private static void AddTokenUsage(
+            AiEvaluationTraceDto? trace,
+            JsonElement root)
+        {
+            if (trace == null)
+                return;
 
-        private async Task<string> SendToOpenAIAsync(string prompt, string apiKey)
+            if (!root.TryGetProperty("usage", out var usage)
+                || usage.ValueKind != JsonValueKind.Object)
+                return;
+            if (!usage.TryGetProperty("prompt_tokens", out var prompt)
+                || prompt.ValueKind != JsonValueKind.Number
+                || !prompt.TryGetInt32(out int promptTokens)
+                || promptTokens < 0)
+                return;
+            if (!usage.TryGetProperty("completion_tokens", out var completion)
+                || completion.ValueKind != JsonValueKind.Number
+                || !completion.TryGetInt32(out int completionTokens)
+                || completionTokens < 0)
+                return;
+            if (!usage.TryGetProperty("total_tokens", out var total)
+                || total.ValueKind != JsonValueKind.Number
+                || !total.TryGetInt32(out int totalTokens)
+                || totalTokens < 0)
+                return;
+                int cachedTokens = 0;
+
+            if (usage.TryGetProperty("prompt_tokens_details", out var details)
+                && details.ValueKind == JsonValueKind.Object
+                && details.TryGetProperty("cached_tokens", out var cached))
+            {
+                if (cached.ValueKind != JsonValueKind.Number
+                    || !cached.TryGetInt32(out cachedTokens)
+                    || cachedTokens < 0
+                    || cachedTokens > promptTokens)
+                    return;
+            }
+            if (totalTokens != (long)promptTokens + completionTokens)
+                return;
+
+            trace.PromptTokens += promptTokens;
+            trace.CompletionTokens += completionTokens;
+            trace.TotalTokens += totalTokens;
+            trace.CachedTokens += cachedTokens;
+            trace.UsageReportedCount++;
+        }
+        private static decimal? CalculateEstimatedCostUsd(
+            AiEvaluationTraceDto trace)
+        {
+            if (trace.LlmCallCount == 0)
+                return 0m;
+
+            if (trace.UsageReportedCount != trace.LlmCallCount)
+                return null;
+            // Model: gpt-4.1-mini
+            // Pricing: USD per 1 million tokens
+            // Source: https://developers.openai.com/api/docs/models/gpt-4.1-mini
+
+            const decimal inputPrice = 0.40m;
+            const decimal cachedInputPrice = 0.10m;
+            const decimal outputPrice = 1.60m;
+
+            int uncachedTokens =
+                trace.PromptTokens - trace.CachedTokens;
+
+            decimal cost = (
+                uncachedTokens * inputPrice
+                + trace.CachedTokens * cachedInputPrice
+                + trace.CompletionTokens * outputPrice
+            ) / 1_000_000m;
+
+            return cost;
+        }
+        private async Task<string> SendToOpenAIAsync(string prompt, string apiKey,  AiEvaluationTraceDto? trace)
         {
             var requestBody = new
             {
@@ -2833,7 +2929,10 @@ namespace QuanLyNhanSu.API.Services
 
             try
             {
-                var response = await _httpClient.SendAsync(request);
+                if (trace != null)
+                    trace.LlmCallCount++;
+
+                using var response = await _httpClient.SendAsync(request);
 
                 var responseContent = await response.Content.ReadAsStringAsync();
 
@@ -2852,6 +2951,7 @@ namespace QuanLyNhanSu.API.Services
                 using var document = JsonDocument.Parse(responseContent);
 
                 var root = document.RootElement;
+                AddTokenUsage(trace, root);
 
                 if (!root.TryGetProperty("choices", out var choices)
                     || choices.ValueKind != JsonValueKind.Array
