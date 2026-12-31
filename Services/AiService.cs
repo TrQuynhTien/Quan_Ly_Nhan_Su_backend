@@ -495,6 +495,25 @@ namespace QuanLyNhanSu.API.Services
 
                 - get_employee_by_name: Thông tin hồ sơ một nhân viên cụ thể.
                 Arguments: maNV hoặc hoTen; có thể thêm maPB, tenPB.
+                    Sử dụng khi người dùng hỏi thông tin hồ sơ hoặc
+                    một thuộc tính được hỗ trợ của một nhân viên cụ thể,
+                    bao gồm phòng ban mà nhân viên đó trực thuộc.
+
+                    Phân biệt:
+                    + Hỏi một nhân viên thuộc phòng ban nào:
+                    sử dụng get_employee_by_name.
+                    + Hỏi danh sách nhân viên của một phòng ban:
+                    sử dụng get_employees_by_department.
+
+                    Nếu người dùng tham chiếu nhân viên bằng đại từ
+                    như "người đó", "nhân viên ấy", "anh ấy", "cô ấy":
+                    + Sử dụng employeeReference = "context".
+                    + Không tự điền maNV hoặc hoTen vào arguments.
+                    + Vẫn chọn tool phù hợp với nghiệp vụ ngay cả khi
+                    ChatContext.MaNV đang null.
+                    + Backend chịu trách nhiệm yêu cầu làm rõ nếu
+                    chưa xác định được nhân viên.
+                    + Không chọn out_of_scope chỉ vì thiếu ngữ cảnh.
 
                 - get_employees_by_department: Danh sách nhân viên của một phòng ban.
                 Arguments: maPB hoặc tenPB.
@@ -1042,6 +1061,18 @@ namespace QuanLyNhanSu.API.Services
                 Câu hỏi: "Cho tôi thông tin nhân viên Nguyễn"
                 Nếu nhiều nhân viên phù hợp:
                 {"tool":"get_employee_by_name","employeeReference":"explicit","periodReference":"none","arguments":{"hoTen":"Nguyễn"}}
+                                Ví dụ 4a
+                Câu hỏi: "Anh ấy đang làm việc ở phòng ban nào?"
+                Nếu ChatContext.MaNV = 2:
+                {"tool":"get_employee_by_name","employeeReference":"context","periodReference":"none","arguments":{}}
+
+                Ví dụ 4b
+                Câu hỏi: "Nhân viên ấy thuộc bộ phận nào?"
+                Nếu ChatContext.MaNV = null:
+                {"tool":"get_employee_by_name","employeeReference":"context","periodReference":"none","arguments":{}}
+                Backend sẽ yêu cầu người dùng cung cấp thêm
+                thông tin để xác định nhân viên.
+
 
                 Ví dụ 5
                 Câu hỏi: "Cho tôi danh sách nhân viên bộ phận IT"
